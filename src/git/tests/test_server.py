@@ -824,6 +824,29 @@ def test_git_show_initial_commit(test_repository):
     assert "test.txt" in result
 
 
+def test_git_show_mode_only_change(test_repository):
+    script = Path(test_repository.working_dir) / "tools" / "export.sh"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("#!/bin/sh\necho hi\n")
+    test_repository.index.add(["tools/export.sh"])
+    test_repository.index.commit("add export script")
+
+    test_repository.git.update_index("--chmod=+x", "tools/export.sh")
+    test_repository.index.commit("make export script executable")
+    result = git_show(test_repository, "HEAD")
+    assert "old mode 100644" in result
+    assert "new mode 100755" in result
+    assert "--- a/tools/export.sh" in result
+    assert "+++ b/tools/export.sh" in result
+
+    # reverse direction should also be reported correctly
+    test_repository.git.update_index("--chmod=-x", "tools/export.sh")
+    test_repository.index.commit("make export script non-executable")
+    result = git_show(test_repository, "HEAD")
+    assert "old mode 100755" in result
+    assert "new mode 100644" in result
+
+
 def test_git_show_blob_object_spec(test_repository):
     file_path = Path(test_repository.working_dir) / "logic" / "infos.py"
     file_path.parent.mkdir()
