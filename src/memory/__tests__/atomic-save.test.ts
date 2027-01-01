@@ -188,4 +188,45 @@ describe("KnowledgeGraphManager persistence durability", () => {
       { from: "Alice", to: "Bob", relationType: "knows" },
     ]);
   });
+
+  it("syncs the temp file before rename so a confirmed save is durable", async () => {
+    const manager = new KnowledgeGraphManager(testFilePath);
+    await manager.createEntities([
+      {
+        name: "Alice",
+        entityType: "person",
+        observations: ["works at Acme Corp"],
+      },
+    ]);
+
+    const realOpen = fs.open;
+    let tempSyncCount = 0;
+    let dirSyncCount = 0;
+    vi.spyOn(fs, "open").mockImplementation((async (
+      ...args: Parameters<typeof fs.open>
+    ) => {
+      const handle = await realOpen(...args);
+      const target = String(args[0]);
+      const realSync = handle.sync.bind(handle);
+      handle.sync = async () => {
+        if (target.endsWith(".tmp")) tempSyncCount++;
+        if (target === testDir) dirSyncCount++;
+        return realSync();
+      };
+      return handle;
+    }) as typeof fs.open);
+
+    await manager.createEntities([
+      {
+        name: "Bob",
+        entityType: "person",
+        observations: ["likes programming"],
+      },
+    ]);
+
+    expect(tempSyncCount).toBeGreaterThan(0);
+    if (process.platform !== "win32") {
+      expect(dirSyncCount).toBeGreaterThan(0);
+    }
+  });
 });

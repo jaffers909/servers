@@ -1438,6 +1438,11 @@ export class KnowledgeGraphManager {
       if (mode !== undefined) {
         await handle.chmod(mode);
       }
+      // Persist the content (and the restored mode) before the rename makes
+      // this file the graph. Otherwise a power loss can expose a renamed but
+      // not-yet-durable file, or lose recent saves that already returned
+      // success (#6073).
+      await handle.sync();
       // The rename moves whatever the name holds now, onto the graph path,
       // so refuse unless that is still the file written above. Compare while
       // the handle is open: the open file's inode number cannot be reused by
@@ -1453,6 +1458,17 @@ export class KnowledgeGraphManager {
       await handle.close();
       handle = undefined;
       await fs.rename(tempFilePath, this.memoryFilePath);
+      // The rename is atomic, but its directory entry may not be durable yet.
+      // Sync the parent directory so a power loss does not undo the rename.
+      // Windows does not support fsync on a directory handle (EPERM).
+      if (process.platform !== "win32") {
+        const dirHandle = await fs.open(directory, "r");
+        try {
+          await dirHandle.sync();
+        } finally {
+          await dirHandle.close();
+        }
+      }
     } catch (error) {
       await handle?.close().catch(() => {});
       // Never leave a stray temp file behind on failure. When the name was
