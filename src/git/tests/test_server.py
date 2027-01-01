@@ -597,6 +597,35 @@ def _start_autostash_merge(repo: git.Repo, dirty: str) -> str:
 
 
 @pytest.mark.anyio
+def test_git_commit_rejects_concurrent_head_move(test_repository, monkeypatch):
+    # #6065: if HEAD moves after the commit object is written but before the ref
+    # is updated, fail instead of dropping or undoing the other commit.
+    file_path = Path(test_repository.working_dir) / "concurrent.txt"
+    file_path.write_text("ours")
+    test_repository.index.add(["concurrent.txt"])
+
+    real_commit = git.IndexFile.commit
+    raced = {"done": False}
+
+    def racing_commit(self, *args, **kwargs):
+        commit = real_commit(self, *args, **kwargs)
+        # Simulate another process committing and moving HEAD first.
+        if not raced["done"] and self.repo.working_dir == test_repository.working_dir:
+            raced["done"] = True
+            other = Path(test_repository.working_dir) / "other.txt"
+            other.write_text("theirs")
+            test_repository.index.add(["other.txt"])
+            real_commit(test_repository.index, "from-other", skip_hooks=True)
+        return commit
+
+    monkeypatch.setattr(git.IndexFile, "commit", racing_commit)
+    with pytest.raises(ValueError, match="HEAD moved while creating the commit"):
+        git_commit(test_repository, "ours")
+
+    assert test_repository.head.commit.message.rstrip() == "from-other"
+    assert (Path(test_repository.working_dir) / "other.txt").read_text() == "theirs"
+
+
 async def test_git_commit_refuses_to_conclude_a_merge_with_an_autostash(repo):
     # #5845: git_commit does not reapply a `--autostash` merge's stash, so
     # it leaves the merge to `git commit`, which does, and changes nothing.

@@ -430,6 +430,15 @@ def git_commit(repo: git.Repo, message: str) -> str:
             "was changed. Conclude the merge with `git commit`, which "
             "reapplies the autostash."
         )
+    # Capture HEAD before writing the commit so we can refuse to move it if
+    # another process advanced it in the meantime (#6065).
+    try:
+        old_head = repo.head.commit
+        old_sha = old_head.hexsha
+    except ValueError:
+        old_head = None
+        old_sha = "0" * 40
+
     # repo.index.commit() writes a tree unconditionally, so without this check
     # a caller that forgot to stage gets a hash back for an empty commit and no
     # way to tell it apart from a real one.
@@ -442,30 +451,47 @@ def git_commit(repo: git.Repo, message: str) -> str:
     commit_date = _commit_date(repo, "COMMITTER")
     if merge_head.exists():
         # Conclude the merge as `git commit` does: HEAD plus every MERGE_HEAD
-        # commit as parents, then clear the merge state. index.commit() alone
-        # records only HEAD and leaves the repository mid-merge.
-        parents = [repo.head.commit] + [
+        # commit as parents, then clear the merge state after HEAD moves.
+        # The commit is created without moving HEAD, then applied with an
+        # old-value check so a concurrent writer cannot be dropped (#6065).
+        parents = ([old_head] if old_head is not None else []) + [
             repo.commit(sha) for sha in merge_head.read_text().split()
         ]
         commit = repo.index.commit(
             message,
             parent_commits=parents,
+            head=False,
             skip_hooks=True,
             author_date=author_date,
             commit_date=commit_date,
         )
-        for name in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"):
-            (git_dir / name).unlink(missing_ok=True)
     else:
         # skip_hooks: GitPython would run the repository's commit hooks
         # itself; git_commit has never run them, and whether it should, as
         # `git commit` does, is a separate decision from #5839.
         commit = repo.index.commit(
             message,
+            parent_commits=[old_head] if old_head is not None else [],
+            head=False,
             skip_hooks=True,
             author_date=author_date,
             commit_date=commit_date,
         )
+
+    try:
+        repo.git.update_ref("HEAD", commit.hexsha, old_sha)
+    except git.GitCommandError as e:
+        # The commit object exists but HEAD was not moved; another process
+        # advanced HEAD after we read it. Report failure without clobbering it.
+        detail = _git_stderr(e)
+        raise ValueError(
+            "HEAD moved while creating the commit; nothing was committed. "
+            f"Retry the commit. ({detail})"
+        ) from e
+
+    if merge_head.exists():
+        for name in ("MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE"):
+            (git_dir / name).unlink(missing_ok=True)
     return f"Changes committed successfully with hash {commit.hexsha}"
 
 
