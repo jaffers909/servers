@@ -545,11 +545,24 @@ def git_log(
 
     kwargs: dict[str, Any] = {"max_count": max_count}
     if start_timestamp:
-        kwargs["since"] = start_timestamp
+        # --since-as-filter filters without stopping the walk at the first commit
+        # older than the cutoff, so out-of-order timestamps do not hide matching
+        # ancestors (#6072). Git's --since can stop early on non-linear dates.
+        kwargs["since_as_filter"] = start_timestamp
     if end_timestamp:
         kwargs["until"] = end_timestamp
 
-    commits = list(repo.iter_commits(**kwargs))
+    try:
+        commits = list(repo.iter_commits(**kwargs))
+    except git.GitCommandError:
+        # Older Git/GitPython may not support --since-as-filter. Fall back to
+        # --since to preserve compatibility (older traversal semantics).
+        if "since_as_filter" in kwargs:
+            fallback = dict(kwargs)
+            fallback["since"] = fallback.pop("since_as_filter")
+            commits = list(repo.iter_commits(**fallback))
+        else:
+            raise
     log = []
     for commit in commits:
         log.append(

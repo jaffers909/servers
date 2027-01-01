@@ -1226,6 +1226,37 @@ def test_git_log_date_filtering(test_repository):
     assert len(valid_result) == 1
 
 
+def test_git_log_start_timestamp_includes_out_of_order_ancestor(test_repository):
+    """A start_timestamp must not hide a matching ancestor behind a newer-but-older-dated commit (#6072)."""
+    from datetime import datetime, timezone
+
+    repo_path = Path(test_repository.working_dir)
+    commits = [
+        ("Baseline", datetime(2026, 3, 12, 10, 0, tzinfo=timezone.utc)),
+        ("Add export", datetime(2026, 3, 16, 10, 0, tzinfo=timezone.utc)),
+        ("Update guide", datetime(2026, 3, 14, 10, 0, tzinfo=timezone.utc)),
+        ("Fix labels", datetime(2026, 3, 18, 10, 0, tzinfo=timezone.utc)),
+    ]
+    for name, dt in commits:
+        f = repo_path / f"{name.lower().replace(' ', '_')}.txt"
+        f.write_text(name)
+        test_repository.index.add([f.name])
+        test_repository.index.commit(
+            name,
+            author_date=dt,
+            commit_date=dt,
+        )
+
+    result = git_log(
+        test_repository, max_count=10, start_timestamp="2026-03-15T00:00:00+00:00"
+    )
+    messages = [entry.split("Message: ", 1)[1].splitlines()[0] for entry in result]
+    assert "Fix labels" in messages
+    assert "Add export" in messages
+    assert "Update guide" not in messages
+    assert "Baseline" not in messages
+
+
 async def test_serve_does_not_raise_exceptions(tmp_path: Path):
     """Verify that serve() runs the server loop without raise_exceptions=True.
 
